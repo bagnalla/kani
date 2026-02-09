@@ -4,7 +4,7 @@
 use crate::codegen_cprover_gotoc::codegen::PropertyClass;
 use crate::codegen_cprover_gotoc::codegen::place::ProjectedPlace;
 use crate::codegen_cprover_gotoc::codegen::ty_stable::pointee_type_stable;
-use crate::codegen_cprover_gotoc::utils::{dynamic_fat_ptr, slice_fat_ptr};
+use crate::codegen_cprover_gotoc::utils::{codegen_in_range_expr, dynamic_fat_ptr, slice_fat_ptr};
 use crate::codegen_cprover_gotoc::{GotocCtx, VtableCtx};
 use crate::kani_middle::abi::LayoutOf;
 use crate::kani_middle::coercion::{
@@ -782,7 +782,6 @@ impl GotocCtx<'_, '_> {
             Rvalue::Cast(
                 CastKind::IntToInt
                 | CastKind::FloatToFloat
-                | CastKind::FloatToInt
                 | CastKind::IntToFloat
                 | CastKind::FnPtrToPtr
                 | CastKind::PtrToPtr
@@ -791,6 +790,9 @@ impl GotocCtx<'_, '_> {
                 e,
                 t,
             ) => self.codegen_misc_cast(e, *t),
+            Rvalue::Cast(CastKind::FloatToInt, e, t) => {
+                self.codegen_float_to_int_saturating_cast(e, *t)
+            }
             Rvalue::Cast(CastKind::PointerCoercion(k), e, t) => {
                 self.codegen_pointer_cast(k, e, *t, loc)
             }
@@ -1073,6 +1075,43 @@ impl GotocCtx<'_, '_> {
         // In a vtable fat pointer, the data member is a void pointer,
         // so ensure the pointer has the correct type before dereferencing it.
         src_goto_expr.member("data", &self.symbol_table).cast_to(dst_goto_typ)
+    }
+
+    /// Generate Rust's saturating semantics for float-to-int casts (`x as int`):
+    /// NaN => 0, in-range => truncation toward zero, out-of-range => min/max.
+    fn codegen_float_to_int_saturating_cast(&mut self, src: &Operand, dst_ty: Ty) -> Expr {
+        let src_ty = self.operand_ty_stable(src);
+        debug!(
+            "codegen_float_to_int_saturating_cast: casting operand {:?} from type {:?} to type {:?}",
+            src, src_ty, dst_ty
+        );
+
+        let TyKind::RigidTy(RigidTy::Float(float_ty)) = src_ty.kind() else {
+            unreachable!("Expected source float type for FloatToInt cast, found `{src_ty:?}`");
+        };
+        let TyKind::RigidTy(integral_ty) = dst_ty.kind() else {
+            unreachable!(
+                "Expected destination integer type for FloatToInt cast, found `{dst_ty:?}`"
+            );
+        };
+        assert!(
+            matches!(&integral_ty, RigidTy::Int(..) | RigidTy::Uint(..)),
+            "Expected destination integer type for FloatToInt cast, found `{dst_ty:?}`"
+        );
+
+        let src_expr = self.codegen_operand_stable(src);
+        let dst_goto_typ = self.codegen_ty_stable(dst_ty);
+        let mm = self.symbol_table.machine_model();
+
+        let is_nan = src_expr.clone().fneq(src_expr.clone());
+        let in_range = codegen_in_range_expr(&src_expr, float_ty, integral_ty, mm);
+        let truncated = src_expr.clone().cast_to(dst_goto_typ.clone());
+
+        let is_negative = src_expr.clone().lt(src_expr.typ().zero());
+        let saturated =
+            is_negative.ternary(dst_goto_typ.min_int_expr(mm), dst_goto_typ.max_int_expr(mm));
+
+        is_nan.ternary(dst_goto_typ.zero(), in_range.ternary(truncated, saturated))
     }
 
     /// This handles all kinds of casts, except a limited subset that are instead
