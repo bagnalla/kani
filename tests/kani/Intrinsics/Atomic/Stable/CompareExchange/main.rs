@@ -53,4 +53,12 @@ fn main() {
     assert!(a7.load(Ordering::Relaxed) == false);
     assert!(a8.load(Ordering::Relaxed) == false);
     assert!(a9.load(Ordering::Relaxed) == false);
+
+    // Mismatched expected values must report failure and preserve the value.
+    let mismatch = a1.compare_exchange(true, true, Ordering::SeqCst, Ordering::SeqCst);
+    let weak_mismatch = a2.compare_exchange_weak(true, true, Ordering::SeqCst, Ordering::SeqCst);
+    assert!(mismatch == Err(false));
+    assert!(weak_mismatch == Err(false));
+    assert!(a1.load(Ordering::Relaxed) == false);
+    assert!(a2.load(Ordering::Relaxed) == false);
 }

@@ -167,5 +167,11 @@ fn main() {
         assert!(y13 == (1, true));
         assert!(y14 == (1, true));
         assert!(y15 == (1, true));
+
+        // Mismatched expected values must report failure and preserve the value.
+        let z1 =
+            atomic_cxchg::<_, { AtomicOrdering::SeqCst }, { AtomicOrdering::SeqCst }>(ptr_a1, 2, 9);
+        assert!(z1 == (1, false));
+        assert!(a1 == 1);
     }
 }
